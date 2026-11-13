@@ -6,8 +6,11 @@
 #define BMP280_ADDRESS 0x77
 
 // Configuracion de red wifi
-const char* ssid = "";
-const char* password = "";
+// const char* ssid = "Zeta_Network";
+// const char* password = "juanitoelhuerfanito02";
+const char* ssid = "ZETA NETWORK";
+const char* password = "zeta.johan#020306$2701";
+
 
 // Configuracion del servidor MQTT
 const char* mqtt_server = "192.168.18.7"; // IP donde está instalado Mosquitto

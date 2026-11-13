@@ -1,0 +1,1 @@
+{"indexes":[{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"}],"uuid":"d8666963480e4a35940162646ebe32d2","collectionName":"ambientalData","type":"collection"}

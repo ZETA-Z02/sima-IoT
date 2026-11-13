@@ -18,7 +18,10 @@ h2{font-size:1.6rem;font-weight:600;margin-bottom:20px}
 .kpi span{font-size:.85rem;color:#5b6d76;display:block}
 .kpi b{font-size:2rem;font-weight:600;color:var(--c);font-variant-numeric:tabular-nums}
 .kpi.t{--c:var(--t)}.kpi.h{--c:var(--h)}.kpi.p{--c:var(--p)}
-.chart-box{position:relative;height:260px}
+.chart-box{position:relative;height:280px}
+#grupo-rangos .btn{min-width:72px}
+#grupo-rangos .btn.active, #grupo-rangos .btn.btn-dark{background-color:var(--ink);color:#fff;border-color:var(--ink);font-weight:600}
+.badge-agrupacion{font-size:.85rem;letter-spacing:.3px}
 .table thead th{font-size:.8rem;font-weight:500;color:#5b6d76;border-bottom-color:var(--line)}
 .table td{font-variant-numeric:tabular-nums}
 .mac{font-family:ui-monospace,monospace;font-size:.85rem;background:#e6eef0;border-radius:4px;padding:2px 7px}

@@ -57,6 +57,130 @@ class AmbientalModel {
     return await this.collection.countDocuments(query);
   }
 
+  // OBTENER LECTURAS AGRUPADAS POR HORA O DÍA (Promedios para análisis)
+  async getDatosAgrupados({
+    sensor,
+    tempMin,
+    tempMax,
+    fechaInicio,
+    fechaFin,
+    horaInicio,
+    horaFin,
+    agrupacion = "hora",
+    timezone = "-05:00",
+  } = {}) {
+    const match = {};
+
+    if (sensor && sensor !== "Todos") {
+      match.sensor_id = sensor;
+    }
+
+    if (tempMin !== undefined && tempMin !== "" && !isNaN(tempMin)) {
+      match.temperatura = match.temperatura || {};
+      match.temperatura.$gte = parseFloat(tempMin);
+    }
+
+    if (tempMax !== undefined && tempMax !== "" && !isNaN(tempMax)) {
+      match.temperatura = match.temperatura || {};
+      match.temperatura.$lte = parseFloat(tempMax);
+    }
+
+    if (fechaInicio || fechaFin) {
+      match.fecha = {};
+      if (fechaInicio) match.fecha.$gte = new Date(fechaInicio);
+      if (fechaFin) match.fecha.$lte = new Date(fechaFin);
+    }
+
+    const exprConditions = [];
+
+    // Filtro por hora del día (ej. "08:00" a "18:00")
+    if (horaInicio && horaFin) {
+      const [h1, m1] = horaInicio.split(":").map(Number);
+      const [h2, m2] = horaFin.split(":").map(Number);
+      const min1 = h1 * 60 + m1;
+      const min2 = h2 * 60 + m2;
+
+      const minutoDelDiaExpr = {
+        $add: [
+          { $multiply: [{ $hour: { date: "$fecha", timezone } }, 60] },
+          { $minute: { date: "$fecha", timezone } },
+        ],
+      };
+
+      if (min1 <= min2) {
+        exprConditions.push({
+          $and: [
+            { $gte: [minutoDelDiaExpr, min1] },
+            { $lte: [minutoDelDiaExpr, min2] },
+          ],
+        });
+      } else {
+        // Rango nocturno (ej. 22:00 a 06:00)
+        exprConditions.push({
+          $or: [
+            { $gte: [minutoDelDiaExpr, min1] },
+            { $lte: [minutoDelDiaExpr, min2] },
+          ],
+        });
+      }
+    }
+
+    if (exprConditions.length > 0) {
+      match.$expr =
+        exprConditions.length === 1
+          ? exprConditions[0]
+          : { $and: exprConditions };
+    }
+
+    const formatStr =
+      agrupacion === "dia" ? "%Y-%m-%d" : "%Y-%m-%d %H:00";
+
+    const pipeline = [
+      { $match: match },
+      {
+        $group: {
+          _id: {
+            $dateToString: {
+              format: formatStr,
+              date: "$fecha",
+              timezone,
+            },
+          },
+          fechaRef: { $min: "$fecha" },
+          temperatura: { $avg: "$temperatura" },
+          humedad: { $avg: "$humedad" },
+          presion: { $avg: "$presion" },
+          minTemp: { $min: "$temperatura" },
+          maxTemp: { $max: "$temperatura" },
+          minHum: { $min: "$humedad" },
+          maxHum: { $max: "$humedad" },
+          minPres: { $min: "$presion" },
+          maxPres: { $max: "$presion" },
+          totalLecturas: { $sum: 1 },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ];
+
+    const resultados = await this.collection.aggregate(pipeline).toArray();
+
+    return resultados.map((r) => ({
+      periodo: r._id,
+      fecha: r.fechaRef,
+      temperatura:
+        r.temperatura != null ? Number(r.temperatura.toFixed(2)) : null,
+      humedad: r.humedad != null ? Number(r.humedad.toFixed(2)) : null,
+      presion: r.presion != null ? Number(r.presion.toFixed(2)) : null,
+      minTemp: r.minTemp != null ? Number(r.minTemp.toFixed(2)) : null,
+      maxTemp: r.maxTemp != null ? Number(r.maxTemp.toFixed(2)) : null,
+      minHum: r.minHum != null ? Number(r.minHum.toFixed(2)) : null,
+      maxHum: r.maxHum != null ? Number(r.maxHum.toFixed(2)) : null,
+      minPres: r.minPres != null ? Number(r.minPres.toFixed(2)) : null,
+      maxPres: r.maxPres != null ? Number(r.maxPres.toFixed(2)) : null,
+      totalLecturas: r.totalLecturas,
+    }));
+  }
+
   // BÚSQUEDA MIXTA Y RELACIÓN (Cumple con "¿Cómo se relacionan las tablas en NoSQL?")
   // Une las lecturas con el origen de la ciudad consultando la tabla nodos_sensores
   async getLecturasConOrigen(query = {}, page = 1, limit = 20) {

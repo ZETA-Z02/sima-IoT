@@ -44,32 +44,84 @@
     <section id="vista-analisis" class="vista">
       <h2>Análisis histórico</h2>
       <form id="form-filtros" class="panel mb-4">
-        <div class="d-flex flex-wrap gap-2 mb-3">
-          <button type="button" class="btn btn-sm btn-outline-dark" data-rango="1h">Última hora</button>
-          <button type="button" class="btn btn-sm btn-outline-dark" data-rango="hoy">Hoy</button>
-          <button type="button" class="btn btn-sm btn-outline-dark" data-rango="24h">24 horas</button>
-          <button type="button" class="btn btn-sm btn-outline-dark" data-rango="7d">7 días</button>
-          <button type="button" class="btn btn-sm btn-outline-dark" data-rango="30d">30 días</button>
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+          <div class="btn-group" role="group" id="grupo-rangos">
+            <button type="button" class="btn btn-sm btn-outline-dark" data-rango="1h">Última hora</button>
+            <button type="button" class="btn btn-sm btn-outline-dark" data-rango="hoy">Hoy</button>
+            <button type="button" class="btn btn-sm btn-outline-dark active" data-rango="24h">24 horas</button>
+            <button type="button" class="btn btn-sm btn-outline-dark" data-rango="7d">7 días</button>
+            <button type="button" class="btn btn-sm btn-outline-dark" data-rango="30d">30 días</button>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <span id="badge-agrupacion" class="badge bg-primary px-3 py-2">Promedio por hora</span>
+          </div>
         </div>
         <div class="row g-3">
-          <div class="col-md-3"><label class="form-label">Nodo</label><select id="f-sensor" class="form-select"><option value="">Todos</option></select></div>
-          <div class="col-md-3"><label class="form-label">Desde</label><input type="datetime-local" id="f-desde" class="form-control"></div>
-          <div class="col-md-3"><label class="form-label">Hasta</label><input type="datetime-local" id="f-hasta" class="form-control"></div>
-          <div class="col-md-3"><label class="form-label">Temperatura mínima (°C)</label><input type="number" step="0.1" id="f-tempmin" class="form-control"></div>
-          <div class="col-md-3"><label class="form-label">Hora del día desde</label><input type="time" id="f-hdesde" class="form-control"></div>
-          <div class="col-md-3"><label class="form-label">Hora del día hasta</label><input type="time" id="f-hhasta" class="form-control"></div>
-          <div class="col-md-6 d-flex align-items-end gap-2 justify-content-end">
-            <button type="reset" class="btn btn-outline-secondary" id="f-limpiar">Limpiar</button>
+          <div class="col-md-3">
+            <label class="form-label">Nodo / Sensor</label>
+            <select id="f-sensor" class="form-select">
+              <option value="">Todos los nodos</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Desde</label>
+            <input type="datetime-local" id="f-desde" class="form-control">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Hasta</label>
+            <input type="datetime-local" id="f-hasta" class="form-control">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Agrupación (Cálculo)</label>
+            <select id="f-agrupacion" class="form-select">
+              <option value="auto">Automático (según rango)</option>
+              <option value="hora">Por hora (promedio)</option>
+              <option value="dia">Por día (promedio)</option>
+              <option value="raw">Sin agrupar (lecturas crudas)</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Temperatura mínima (°C)</label>
+            <input type="number" step="0.1" id="f-tempmin" class="form-control" placeholder="Ej. 15.0">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Hora del día desde</label>
+            <input type="time" id="f-hdesde" class="form-control">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Hora del día hasta</label>
+            <input type="time" id="f-hhasta" class="form-control">
+          </div>
+          <div class="col-md-3 d-flex align-items-end gap-2 justify-content-end">
+            <button type="button" class="btn btn-outline-secondary" id="f-limpiar">Limpiar</button>
             <button type="button" class="btn btn-outline-dark" id="f-csv" disabled>Descargar CSV</button>
-            <button type="submit" class="btn btn-accent">Aplicar filtros</button>
+            <button type="submit" class="btn btn-accent px-3">Aplicar filtros</button>
           </div>
         </div>
       </form>
       <div id="an-aviso" class="text-muted small mb-2"></div>
       <div class="row g-3 mb-4" id="an-stats"></div>
-      <div class="panel mb-3"><h5>Temperatura (°C)</h5><div class="chart-box"><canvas id="c-temp"></canvas></div></div>
-      <div class="panel mb-3"><h5>Humedad (%)</h5><div class="chart-box"><canvas id="c-hum"></canvas></div></div>
-      <div class="panel"><h5>Presión (hPa)</h5><div class="chart-box"><canvas id="c-pres"></canvas></div></div>
+      <div class="panel mb-3">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h5 class="mb-0">Temperatura (°C)</h5>
+          <small id="sub-temp" class="text-muted"></small>
+        </div>
+        <div class="chart-box"><canvas id="c-temp"></canvas></div>
+      </div>
+      <div class="panel mb-3">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h5 class="mb-0">Humedad (%)</h5>
+          <small id="sub-hum" class="text-muted"></small>
+        </div>
+        <div class="chart-box"><canvas id="c-hum"></canvas></div>
+      </div>
+      <div class="panel">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h5 class="mb-0">Presión (hPa)</h5>
+          <small id="sub-pres" class="text-muted"></small>
+        </div>
+        <div class="chart-box"><canvas id="c-pres"></canvas></div>
+      </div>
     </section>
 
     <!-- NODOS -->

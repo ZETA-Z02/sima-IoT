@@ -25,19 +25,69 @@ function apiRouter({ ambiental, nodos, usuarios }) {
 
   router.get("/datos/filtrar", async (req, res) => {
     try {
-      const { sensor, tempMin, fechaInicio, fechaFin, page, limit } = req.query;
+      const {
+        sensor,
+        tempMin,
+        tempMax,
+        fechaInicio,
+        fechaFin,
+        horaInicio,
+        horaFin,
+        page,
+        limit,
+      } = req.query;
       let condiciones = [];
 
-      if (sensor) condiciones.push({ sensor_id: sensor });
-      if (tempMin)
-        condiciones.push({ temperatura: { $gt: parseFloat(tempMin) } });
-      if (fechaInicio && fechaFin) {
-        condiciones.push({
-          fecha: {
-            $gte: new Date(fechaInicio),
-            $lte: new Date(fechaFin),
-          },
-        });
+      if (sensor && sensor !== "Todos") {
+        condiciones.push({ sensor_id: sensor });
+      }
+
+      if (tempMin !== undefined && tempMin !== "" && !isNaN(tempMin)) {
+        condiciones.push({ temperatura: { $gte: parseFloat(tempMin) } });
+      }
+
+      if (tempMax !== undefined && tempMax !== "" && !isNaN(tempMax)) {
+        condiciones.push({ temperatura: { $lte: parseFloat(tempMax) } });
+      }
+
+      if (fechaInicio || fechaFin) {
+        const filtroFecha = {};
+        if (fechaInicio) filtroFecha.$gte = new Date(fechaInicio);
+        if (fechaFin) filtroFecha.$lte = new Date(fechaFin);
+        condiciones.push({ fecha: filtroFecha });
+      }
+
+      if (horaInicio && horaFin) {
+        const [h1, m1] = horaInicio.split(":").map(Number);
+        const [h2, m2] = horaFin.split(":").map(Number);
+        const min1 = h1 * 60 + m1;
+        const min2 = h2 * 60 + m2;
+        const exprMinutos = {
+          $add: [
+            { $multiply: [{ $hour: { date: "$fecha", timezone: "-05:00" } }, 60] },
+            { $minute: { date: "$fecha", timezone: "-05:00" } },
+          ],
+        };
+
+        if (min1 <= min2) {
+          condiciones.push({
+            $expr: {
+              $and: [
+                { $gte: [exprMinutos, min1] },
+                { $lte: [exprMinutos, min2] },
+              ],
+            },
+          });
+        } else {
+          condiciones.push({
+            $expr: {
+              $or: [
+                { $gte: [exprMinutos, min1] },
+                { $lte: [exprMinutos, min2] },
+              ],
+            },
+          });
+        }
       }
 
       const query = condiciones.length > 0 ? { $and: condiciones } : {};
@@ -46,7 +96,7 @@ function apiRouter({ ambiental, nodos, usuarios }) {
 
       const [datos, total] = await Promise.all([
         ambiental.findAmbiental(query, pageNum, limitNum),
-        ambiental.countAmbiental(query)
+        ambiental.countAmbiental(query),
       ]);
 
       res.set("X-Total-Count", total.toString());
@@ -55,6 +105,63 @@ function apiRouter({ ambiental, nodos, usuarios }) {
       res
         .status(500)
         .json({ error: "Error filtrando datos: " + error.message });
+    }
+  });
+
+  router.get("/datos/agrupado", async (req, res) => {
+    try {
+      const {
+        sensor,
+        tempMin,
+        tempMax,
+        fechaInicio,
+        fechaFin,
+        horaInicio,
+        horaFin,
+        agrupacion = "auto",
+        timezone = "-05:00",
+      } = req.query;
+
+      // Determinar agrupación automática si es necesario
+      let modoAgrupacion = agrupacion;
+      if (modoAgrupacion === "auto") {
+        if (fechaInicio && fechaFin) {
+          const diffMs = new Date(fechaFin) - new Date(fechaInicio);
+          const diffHoras = diffMs / (1000 * 60 * 60);
+          modoAgrupacion = diffHoras <= 36 ? "hora" : "dia";
+        } else {
+          modoAgrupacion = "hora";
+        }
+      }
+
+      const datos = await ambiental.getDatosAgrupados({
+        sensor,
+        tempMin,
+        tempMax,
+        fechaInicio,
+        fechaFin,
+        horaInicio,
+        horaFin,
+        agrupacion: modoAgrupacion,
+        timezone,
+      });
+
+      const totalLecturas = datos.reduce(
+        (acc, curr) => acc + (curr.totalLecturas || 0),
+        0
+      );
+
+      res.set("X-Total-Count", totalLecturas.toString());
+      res.json({
+        agrupacion: modoAgrupacion,
+        totalLecturas,
+        puntos: datos.length,
+        data: datos,
+      });
+    } catch (error) {
+      res
+        .status(500)
+        .json({ error: "Error obteniendo datos agrupados: " + error.message });
     }
   });
 

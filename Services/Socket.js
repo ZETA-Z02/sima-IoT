@@ -30,6 +30,8 @@ class ServerSocketService {
       }),
     );
     this.app.use(express.json()); // Permite recibir JSON en peticiones HTTP POST
+    this.app.get("/", (req, res) => res.redirect("/frontend/"));
+    this.app.use("/frontend", express.static(path.join(__dirname, "../frontend")));
     this.app.use(express.static(path.join(__dirname, ".."))); // Servir index.html y estáticos
   }
 
