@@ -1,6 +1,7 @@
 const cargadores = {
   dashboard: () => cargarDashboard(1),
   analisis: cargarAnalisis,
+  markov: cargarMarkov,
   nodos: () => cargarNodos(),
   usuarios: cargarUsuarios,
 };
@@ -22,6 +23,7 @@ document
 
 initDashboard();
 initAnalisis();
+initMarkov();
 initNodos();
 initUsuarios();
 

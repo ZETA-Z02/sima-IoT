@@ -1,14 +1,52 @@
 const { MongoClient } = require("mongodb");
 
 class AmbientalModel {
-  constructor() {
-    this.client = new MongoClient(process.env.MONGO_URL);
-    this.db = this.client.db(process.env.DATABASE);
+  constructor(options = {}) {
+    if (options.collection) {
+      this.collection = options.collection;
+      this.db = options.db || null;
+      this.client = options.client || null;
+      return;
+    }
+
+    this.client = new MongoClient(options.mongoUrl || process.env.MONGO_URL);
+    this.db = this.client.db(options.database || process.env.DATABASE);
     this.collection = this.db.collection("ambientalData");
   }
 
   async connect() {
-    await this.client.connect();
+    if (this.client) {
+      await this.client.connect();
+    }
+    await this.ensureIndexes();
+  }
+
+  /**
+   * Crea de forma idempotente los índices necesarios para consultas sobre >1M documentos.
+   * { sensor_id: 1, fecha: 1 } acelera filtros por nodo y series cronológicas;
+   * { fecha: -1 } acelera listados y agregaciones globales por rango de fechas.
+   */
+  async ensureIndexes() {
+    if (!this.collection || typeof this.collection.createIndex !== "function") {
+      return [];
+    }
+
+    const inicio = Date.now();
+    try {
+      const nombres = await Promise.all([
+        this.collection.createIndex(
+          { sensor_id: 1, fecha: 1 },
+          { name: "idx_sensor_fecha" },
+        ),
+        this.collection.createIndex({ fecha: -1 }, { name: "idx_fecha_desc" }),
+      ]);
+      const ms = Date.now() - inicio;
+      console.log(`Índices de ambientalData verificados (${nombres.join(", ")}) en ${ms} ms`);
+      return nombres;
+    } catch (error) {
+      console.warn("No se pudieron verificar/crear índices en ambientalData:", error.message);
+      return [];
+    }
   }
 
   estructuraAmbiental(data) {
@@ -162,7 +200,9 @@ class AmbientalModel {
       { $sort: { _id: 1 } },
     ];
 
-    const resultados = await this.collection.aggregate(pipeline).toArray();
+    const resultados = await this.collection
+      .aggregate(pipeline, { allowDiskUse: true })
+      .toArray();
 
     return resultados.map((r) => ({
       periodo: r._id,
@@ -206,6 +246,156 @@ class AmbientalModel {
         { $limit: limitNum },
       ])
       .toArray();
+  }
+
+  /**
+   * Convierte un offset horario ("-05:00", "+02:00", "Z", "UTC") a milisegundos.
+   */
+  static parseTimezoneOffsetMs(timezone = "-05:00") {
+    if (!timezone || timezone === "Z" || timezone === "UTC") {
+      return 0;
+    }
+
+    const match = /^([+-])(\d{2}):(\d{2})$/.exec(String(timezone).trim());
+    if (!match) {
+      throw new Error(`Timezone inválido: ${timezone}`);
+    }
+
+    const signo = match[1] === "-" ? -1 : 1;
+    const horas = parseInt(match[2], 10);
+    const minutos = parseInt(match[3], 10);
+
+    if (horas > 14 || minutos >= 60 || (horas === 14 && minutos > 0)) {
+      throw new Error(`Timezone fuera de rango: ${timezone}`);
+    }
+
+    return signo * (horas * 60 + minutos) * 60 * 1000;
+  }
+
+  /**
+   * Construye el pipeline de agregación para obtener una serie regular de
+   * temperatura y humedad orientada a Cadenas de Markov sobre colecciones grandes.
+   */
+  static buildSerieMarkovPipeline({
+    sensor,
+    fechaInicio,
+    fechaFin,
+    pasoMinutos = 60,
+    timezone = "-05:00",
+    diasDefecto = 30,
+    permitirTodo = false,
+    ahora = new Date(),
+  } = {}) {
+    const paso = Number(pasoMinutos);
+    if (!Number.isInteger(paso) || paso < 1 || paso > 1440) {
+      throw new Error("pasoMinutos debe ser un entero entre 1 y 1440");
+    }
+
+    const offsetMs = AmbientalModel.parseTimezoneOffsetMs(timezone);
+    const pasoMs = paso * 60 * 1000;
+
+    const match = {};
+    if (sensor && sensor !== "Todos") {
+      match.sensor_id = sensor;
+    }
+
+    let inicioDate = null;
+    let finDate = null;
+
+    if (fechaInicio) {
+      inicioDate = new Date(fechaInicio);
+      if (isNaN(inicioDate.getTime())) {
+        throw new Error(`fechaInicio inválida: ${fechaInicio}`);
+      }
+    }
+
+    if (fechaFin) {
+      finDate = new Date(fechaFin);
+      if (isNaN(finDate.getTime())) {
+        throw new Error(`fechaFin inválida: ${fechaFin}`);
+      }
+    }
+
+    if (inicioDate && finDate && inicioDate > finDate) {
+      throw new Error("fechaInicio no puede ser posterior a fechaFin");
+    }
+
+    // Protección ante >1M documentos si no se envía rango explícito
+    if (!inicioDate && !finDate && !permitirTodo) {
+      const dias = Math.max(1, Number(diasDefecto) || 30);
+      finDate = new Date(ahora);
+      inicioDate = new Date(finDate.getTime() - dias * 24 * 60 * 60 * 1000);
+    }
+
+    if (inicioDate || finDate) {
+      match.fecha = {};
+      if (inicioDate) match.fecha.$gte = inicioDate;
+      if (finDate) match.fecha.$lte = finDate;
+    } else {
+      match.fecha = { $type: "date" };
+    }
+
+    // Excluir nulos, strings, NaN y lecturas físicamente inválidas de sensores
+    match.temperatura = { $type: "number", $gte: -50, $lte: 85 };
+    match.humedad = { $type: "number", $gte: 0, $lte: 100 };
+
+    const fechaMs = { $toLong: "$fecha" };
+    const localMs = offsetMs === 0 ? fechaMs : { $add: [fechaMs, offsetMs] };
+    const bucketLocalMs = {
+      $subtract: [localMs, { $mod: [localMs, pasoMs] }],
+    };
+    const bucketUtcMs =
+      offsetMs === 0 ? bucketLocalMs : { $subtract: [bucketLocalMs, offsetMs] };
+
+    return {
+      pipeline: [
+        { $match: match },
+        {
+          $group: {
+            _id: bucketUtcMs,
+            temperatura: { $avg: "$temperatura" },
+            humedad: { $avg: "$humedad" },
+            minTemp: { $min: "$temperatura" },
+            maxTemp: { $max: "$temperatura" },
+            minHum: { $min: "$humedad" },
+            maxHum: { $max: "$humedad" },
+            totalLecturas: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ],
+      meta: {
+        pasoMinutos: paso,
+        pasoMs,
+        timezone,
+        fechaInicio: inicioDate,
+        fechaFin: finDate,
+      },
+    };
+  }
+
+  /**
+   * Obtiene la serie temporal agregada en cubetas regulares (por defecto 1h)
+   * con temperatura y humedad válidas para entrenar/evaluar Cadenas de Markov.
+   */
+  async getSerieMarkov(opciones = {}) {
+    const { pipeline } = AmbientalModel.buildSerieMarkovPipeline(opciones);
+    const resultados = await this.collection
+      .aggregate(pipeline, { allowDiskUse: true })
+      .toArray();
+
+    return resultados.map((r) => ({
+      timestamp: r._id,
+      fecha: new Date(r._id),
+      temperatura:
+        r.temperatura != null ? Number(r.temperatura.toFixed(2)) : null,
+      humedad: r.humedad != null ? Number(r.humedad.toFixed(2)) : null,
+      minTemp: r.minTemp != null ? Number(r.minTemp.toFixed(2)) : null,
+      maxTemp: r.maxTemp != null ? Number(r.maxTemp.toFixed(2)) : null,
+      minHum: r.minHum != null ? Number(r.minHum.toFixed(2)) : null,
+      maxHum: r.maxHum != null ? Number(r.maxHum.toFixed(2)) : null,
+      totalLecturas: r.totalLecturas,
+    }));
   }
 }
 

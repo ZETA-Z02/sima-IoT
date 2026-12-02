@@ -1,4 +1,44 @@
 const express = require("express");
+const MarkovService = require("./MarkovService");
+
+function parseBool(val, def = false) {
+  if (val === undefined || val === null || val === "") return def;
+  if (typeof val === "boolean") return val;
+  return val === "true" || val === "1";
+}
+
+function parseNum(val, def) {
+  if (val === undefined || val === null || val === "") return def;
+  return Number(val);
+}
+
+function parseMarkovParams(src = {}) {
+  const umbrales = src.umbrales && typeof src.umbrales === "object" ? src.umbrales : {};
+  return {
+    sensor: src.sensor,
+    fechaInicio: src.fechaInicio,
+    fechaFin: src.fechaFin,
+    permitirTodo: parseBool(src.permitirTodo, false),
+    pasoMinutos: parseNum(src.pasoMinutos, MarkovService.DEFAULT_CONFIG.pasoMinutos),
+    horizonte: parseNum(src.horizonte, MarkovService.DEFAULT_CONFIG.horizonte),
+    modoUmbral: src.modoUmbral || MarkovService.DEFAULT_CONFIG.modoUmbral,
+    t1: parseNum(src.t1 ?? umbrales.t1, MarkovService.DEFAULT_UMBRALES.t1),
+    t2: parseNum(src.t2 ?? umbrales.t2, MarkovService.DEFAULT_UMBRALES.t2),
+    h1: parseNum(src.h1 ?? umbrales.h1, MarkovService.DEFAULT_UMBRALES.h1),
+    h2: parseNum(src.h2 ?? umbrales.h2, MarkovService.DEFAULT_UMBRALES.h2),
+    alpha: parseNum(src.alpha, MarkovService.DEFAULT_CONFIG.alpha),
+    porFranja: parseBool(src.porFranja, MarkovService.DEFAULT_CONFIG.porFranja),
+    timezone: src.timezone || MarkovService.DEFAULT_CONFIG.timezone,
+  };
+}
+
+function responderErrorMarkov(res, error, contexto) {
+  const esValidacion =
+    error instanceof MarkovService.ValidationError ||
+    /pasoMinutos|Timezone|fechaInicio|fechaFin/i.test(error.message);
+  const status = esValidacion ? 400 : 500;
+  res.status(status).json({ error: `${contexto}: ${error.message}` });
+}
 
 // Recibimos un objeto con los tres modelos instanciados
 function apiRouter({ ambiental, nodos, usuarios }) {
@@ -288,6 +328,124 @@ function apiRouter({ ambiental, nodos, usuarios }) {
       res
         .status(500)
         .json({ error: "Error eliminando usuario: " + error.message });
+    }
+  });
+
+  // ==========================================
+  // 4. CADENAS DE MARKOV (Estados compuestos T x H)
+  // ==========================================
+
+  async function obtenerModeloDesdeParams(params) {
+    const queryUltima = {
+      temperatura: { $type: "number", $gte: -50, $lte: 85 },
+      humedad: { $type: "number", $gte: 0, $lte: 100 },
+    };
+    if (params.sensor && params.sensor !== "Todos") {
+      queryUltima.sensor_id = params.sensor;
+    }
+
+    const [serie, ultimasRaw] = await Promise.all([
+      ambiental.getSerieMarkov({
+        sensor: params.sensor,
+        fechaInicio: params.fechaInicio,
+        fechaFin: params.fechaFin,
+        permitirTodo: params.permitirTodo,
+        pasoMinutos: params.pasoMinutos,
+        timezone: params.timezone,
+      }),
+      typeof ambiental.findAmbiental === "function"
+        ? ambiental.findAmbiental(queryUltima, 1, 1)
+        : Promise.resolve([]),
+    ]);
+
+    const modelo = MarkovService.entrenarModelo(serie, params);
+    const lecturaRaw = ultimasRaw && ultimasRaw[0];
+    const lecturaActual = lecturaRaw
+      ? {
+          sensor_id: lecturaRaw.sensor_id,
+          fecha: lecturaRaw.fecha ? new Date(lecturaRaw.fecha).toISOString() : null,
+          timestamp: lecturaRaw.fecha ? new Date(lecturaRaw.fecha).getTime() : null,
+          temperatura: Number(lecturaRaw.temperatura.toFixed(2)),
+          humedad: Number(lecturaRaw.humedad.toFixed(2)),
+          estado: MarkovService.clasificarLectura(
+            lecturaRaw.temperatura,
+            lecturaRaw.humedad,
+            modelo.umbrales,
+          ),
+        }
+      : null;
+
+    return { modelo, lecturaActual };
+  }
+
+  // GET /api/markov/modelo
+  router.get("/markov/modelo", async (req, res) => {
+    try {
+      const params = parseMarkovParams(req.query);
+      const incluirSerie = parseBool(req.query.incluirSerie, true);
+      const { modelo, lecturaActual } = await obtenerModeloDesdeParams(params);
+
+      const estadoInicial = lecturaActual
+        ? lecturaActual.estado.id
+        : modelo.ultimoPunto?.estado?.id;
+      const timestampInicio =
+        lecturaActual?.timestamp ?? modelo.ultimoPunto?.timestamp ?? Date.now();
+
+      const prediccion = MarkovService.predecirHorizonte(modelo, {
+        estadoInicial,
+        horizonte: params.horizonte,
+        timestampInicio,
+        porFranja: params.porFranja,
+      });
+
+      const respuesta = {
+        ...modelo,
+        lecturaActual,
+        prediccion,
+      };
+      if (!incluirSerie) {
+        delete respuesta.serieReciente;
+      }
+
+      res.json(respuesta);
+    } catch (error) {
+      responderErrorMarkov(res, error, "Error generando modelo Markov");
+    }
+  });
+
+  // POST /api/markov/simular
+  router.post("/markov/simular", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const params = parseMarkovParams(body);
+      const { modelo, lecturaActual } = await obtenerModeloDesdeParams(params);
+
+      const estadoInicial =
+        body.estadoInicial !== undefined && body.estadoInicial !== ""
+          ? body.estadoInicial
+          : (lecturaActual?.estado?.id ?? modelo.ultimoPunto?.estado?.id);
+      const timestampInicio =
+        body.timestampInicio ??
+        lecturaActual?.timestamp ??
+        modelo.ultimoPunto?.timestamp ??
+        Date.now();
+
+      const prediccion = MarkovService.predecirHorizonte(modelo, {
+        estadoInicial,
+        horizonte: params.horizonte,
+        timestampInicio,
+        porFranja: params.porFranja,
+      });
+
+      res.json({
+        config: modelo.config,
+        umbrales: modelo.umbrales,
+        resumenDatos: modelo.resumenDatos,
+        lecturaActual,
+        prediccion,
+      });
+    } catch (error) {
+      responderErrorMarkov(res, error, "Error simulando predicción Markov");
     }
   });
 

@@ -19,6 +19,8 @@ const api = {
   relacional: (page, limit) => req(`/datos/relacional?${qs({ page, limit })}`),
   filtrar: (f) => req(`/datos/filtrar?${qs(f)}`),
   agrupado: (f) => req(`/datos/agrupado?${qs(f)}`),
+  markovModelo: (f) => req(`/markov/modelo?${qs(f)}`),
+  markovSimular: (body) => req("/markov/simular", { method: "POST", body }),
   nodos: (ciudad = "") => req(`/nodos?${qs({ ciudad })}`),
   crearNodo: (body) => req("/nodos", { method: "POST", body }),
   editarNodo: (id, body) => req(`/nodos/${id}`, { method: "PUT", body }),

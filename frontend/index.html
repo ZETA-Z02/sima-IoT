@@ -16,6 +16,7 @@
     <div class="brand">SIMA IoT<small>Monitor ambiental</small></div>
     <a class="nav-item active" data-view="dashboard">Tiempo real</a>
     <a class="nav-item" data-view="analisis">Análisis</a>
+    <a class="nav-item" data-view="markov">Predicción (Markov)</a>
     <a class="nav-item" data-view="nodos">Nodos</a>
     <a class="nav-item" data-view="usuarios">Usuarios</a>
     <div class="mt-auto small">Conexión <span id="socket-status" class="badge bg-warning text-dark">Conectando…</span></div>
@@ -29,6 +30,23 @@
         <div class="col-md-4"><div class="kpi t"><span>Temperatura</span><b id="dash-temp">–</b></div></div>
         <div class="col-md-4"><div class="kpi h"><span>Humedad</span><b id="dash-hum">–</b></div></div>
         <div class="col-md-4"><div class="kpi p"><span>Presión</span><b id="dash-pres">–</b></div></div>
+      </div>
+      <div class="row g-3 mb-4">
+        <div class="col-md-6">
+          <div class="stat h-100 d-flex justify-content-between align-items-center gap-2" style="--c:#0f7c82">
+            <div>
+              <small class="fw-semibold d-block">Estado climático compuesto actual</small>
+              <div class="mt-1" id="dash-estado-actual"><span class="text-muted small">Esperando lectura…</span></div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-dark flex-shrink-0" id="dash-ir-markov">Simular en Markov →</button>
+          </div>
+        </div>
+        <div class="col-md-6">
+          <div class="stat h-100" style="--c:#1f8a70">
+            <small class="fw-semibold d-block">Tendencia próxima hora (Markov t+1)</small>
+            <div class="mt-1" id="dash-estado-pred"><span class="text-muted small">Calculando tendencia…</span></div>
+          </div>
+        </div>
       </div>
       <div class="panel mb-4"><h5>Últimas lecturas recibidas</h5><div class="chart-box"><canvas id="chart-live"></canvas></div></div>
       <div class="panel">
@@ -124,6 +142,193 @@
       </div>
     </section>
 
+    <!-- PREDICCIÓN MARKOV -->
+    <section id="vista-markov" class="vista">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+          <h2 class="mb-0">Predicción climática (Cadenas de Markov)</h2>
+          <small class="text-muted">Estados compuestos cruzando Temperatura × Humedad (ej. Frío Seco vs. Frío Húmedo)</small>
+        </div>
+        <span id="mk-badge-modo" class="badge bg-secondary px-3 py-2">Paso 1 h · Horizonte 12 h</span>
+      </div>
+
+      <form id="form-markov" class="panel mb-4">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+          <div class="btn-group" role="group" id="mk-rangos">
+            <button type="button" class="btn btn-sm btn-outline-dark" data-mk-rango="7d">7 días</button>
+            <button type="button" class="btn btn-sm btn-dark text-white" data-mk-rango="30d">30 días</button>
+            <button type="button" class="btn btn-sm btn-outline-dark" data-mk-rango="90d">90 días</button>
+            <button type="button" class="btn btn-sm btn-outline-dark" data-mk-rango="custom">Personalizado</button>
+          </div>
+          <div class="d-flex flex-wrap align-items-center gap-3">
+            <div class="form-check form-switch m-0">
+              <input class="form-check-input" type="checkbox" id="mk-vivo" checked>
+              <label class="form-check-label small" for="mk-vivo">Seguir sensor en vivo</label>
+            </div>
+            <div class="form-check form-switch m-0">
+              <input class="form-check-input" type="checkbox" id="mk-franja">
+              <label class="form-check-label small" for="mk-franja">Matrices por franja horaria (6 h)</label>
+            </div>
+          </div>
+        </div>
+
+        <div class="row g-3">
+          <div class="col-md-3">
+            <label class="form-label">Nodo / Sensor</label>
+            <select id="mk-sensor" class="form-select">
+              <option value="">Todos los nodos</option>
+            </select>
+          </div>
+          <div class="col-md-2">
+            <label class="form-label">Paso temporal</label>
+            <select id="mk-paso" class="form-select">
+              <option value="30">30 min</option>
+              <option value="60" selected>1 hora</option>
+              <option value="180">3 horas</option>
+              <option value="360">6 horas</option>
+            </select>
+          </div>
+          <div class="col-md-2">
+            <label class="form-label">Horizonte</label>
+            <select id="mk-horizonte" class="form-select">
+              <option value="6">6 pasos</option>
+              <option value="12" selected>12 pasos</option>
+              <option value="24">24 pasos</option>
+              <option value="36">36 pasos</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Modo de umbrales</label>
+            <select id="mk-modo-umbral" class="form-select">
+              <option value="fijo" selected>Umbrales fijos</option>
+              <option value="cuantiles">Automático (cuantiles P33/P66)</option>
+            </select>
+          </div>
+          <div class="col-md-2">
+            <label class="form-label">Suavizado (α)</label>
+            <input type="number" id="mk-alpha" class="form-control" min="0" max="10" step="0.05" value="0.1">
+          </div>
+
+          <div class="col-md-2">
+            <label class="form-label">T Frío &lt; (°C)</label>
+            <input type="number" id="mk-t1" class="form-control" step="0.5" value="15">
+          </div>
+          <div class="col-md-2">
+            <label class="form-label">T Cálido &gt; (°C)</label>
+            <input type="number" id="mk-t2" class="form-control" step="0.5" value="22">
+          </div>
+          <div class="col-md-2">
+            <label class="form-label">H Seco &lt; (%)</label>
+            <input type="number" id="mk-h1" class="form-control" min="0" max="100" step="1" value="45">
+          </div>
+          <div class="col-md-2">
+            <label class="form-label">H Húmedo &gt; (%)</label>
+            <input type="number" id="mk-h2" class="form-control" min="0" max="100" step="1" value="70">
+          </div>
+          <div class="col-md-2 d-none mk-custom-date">
+            <label class="form-label">Desde</label>
+            <input type="datetime-local" id="mk-desde" class="form-control">
+          </div>
+          <div class="col-md-2 d-none mk-custom-date">
+            <label class="form-label">Hasta</label>
+            <input type="datetime-local" id="mk-hasta" class="form-control">
+          </div>
+
+          <div class="col-md d-flex align-items-end justify-content-end gap-2">
+            <button type="button" class="btn btn-outline-secondary" id="mk-reset">Restablecer</button>
+            <button type="submit" class="btn btn-accent px-3">Recalcular modelo</button>
+          </div>
+        </div>
+      </form>
+
+      <div id="mk-aviso" class="text-muted small mb-3"></div>
+
+      <!-- KPIs -->
+      <div class="row g-3 mb-4" id="mk-kpis"></div>
+
+      <!-- Plano 3x3 + Simulador paso a paso -->
+      <div class="row g-3 mb-4">
+        <div class="col-lg-6">
+          <div class="panel h-100">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+              <h5 class="mb-0">Estados compuestos (T × H)</h5>
+              <button type="button" class="btn btn-sm btn-outline-dark" id="mk-usar-actual">Usar lectura actual</button>
+            </div>
+            <p class="text-muted small mb-3">Haz clic en cualquier estado para simular "¿qué pasaría si partimos de aquí?" en el paso <b id="mk-paso-label-grid">t+1</b>.</p>
+            <div id="mk-grid-estados"></div>
+          </div>
+        </div>
+
+        <div class="col-lg-6">
+          <div class="panel h-100 d-flex flex-column">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+              <h5 class="mb-0">Evolución de probabilidades</h5>
+              <div class="d-flex align-items-center gap-2">
+                <label for="mk-slider-paso" class="small text-muted mb-0">Paso inspeccionado:</label>
+                <span id="mk-slider-badge" class="badge bg-dark">t+1</span>
+              </div>
+            </div>
+            <div class="d-flex align-items-center gap-2 mb-3">
+              <input type="range" id="mk-slider-paso" class="form-range flex-grow-1" min="1" max="12" value="1">
+              <div class="btn-group btn-group-sm" id="mk-quick-steps"></div>
+            </div>
+            <div class="chart-box flex-grow-1"><canvas id="mk-chart-probs"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pronóstico numérico T y H -->
+      <div class="row g-3 mb-4">
+        <div class="col-lg-6">
+          <div class="panel">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h5 class="mb-0">Pronóstico de Temperatura (°C)</h5>
+              <small class="text-muted">Histórico reciente + esperado ±1σ</small>
+            </div>
+            <div class="chart-box"><canvas id="mk-chart-temp"></canvas></div>
+          </div>
+        </div>
+        <div class="col-lg-6">
+          <div class="panel">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+              <h5 class="mb-0">Pronóstico de Humedad (%)</h5>
+              <small class="text-muted">Histórico reciente + esperado ±1σ</small>
+            </div>
+            <div class="chart-box"><canvas id="mk-chart-hum"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Matriz de Transición + Distribución Estacionaria -->
+      <div class="row g-3">
+        <div class="col-lg-8">
+          <div class="panel">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+              <h5 class="mb-0">Matriz de transición P(siguiente | actual)</h5>
+              <select id="mk-select-franja" class="form-select form-select-sm w-auto d-none">
+                <option value="global">Matriz global</option>
+                <option value="0">Madrugada (00-06)</option>
+                <option value="1">Mañana (06-12)</option>
+                <option value="2">Tarde (12-18)</option>
+                <option value="3">Noche (18-24)</option>
+              </select>
+            </div>
+            <div id="mk-celda-info" class="small text-muted mb-2">Pasa el cursor sobre una celda para ver conteos históricos; haz clic en una fila para simular ese estado inicial.</div>
+            <div class="table-responsive">
+              <table class="table table-bordered table-sm mk-heatmap mb-0" id="mk-tabla-matriz"></table>
+            </div>
+          </div>
+        </div>
+        <div class="col-lg-4">
+          <div class="panel h-100">
+            <h5 class="mb-2">Climatología de equilibrio (π*)</h5>
+            <p class="small text-muted mb-3">Distribución estacionaria a largo plazo según las transiciones observadas.</p>
+            <div id="mk-estacionaria"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- NODOS -->
     <section id="vista-nodos" class="vista">
       <h2>Nodos sensores</h2>
@@ -176,8 +381,10 @@
 <script src="js/config.js"></script>
 <script src="js/utils.js"></script>
 <script src="js/api.js"></script>
+<script src="js/markov-utils.js"></script>
 <script src="js/dashboard.js"></script>
 <script src="js/analisis.js"></script>
+<script src="js/markov.js"></script>
 <script src="js/nodos.js"></script>
 <script src="js/usuarios.js"></script>
 <script src="js/main.js"></script>
